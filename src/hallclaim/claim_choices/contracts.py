@@ -8,13 +8,17 @@ from ..model import ContractError, integer, mapping, number
 class DisplayPolicy:
     floor: float
     request_cap: int
+    counter_cap: int
     settings: Mapping = field(default_factory=dict)
 
     @classmethod
     def load(cls, policy):
         params = mapping(policy.get('selection', {}), 'selection')
+        request_cap = integer(params.get('request_cap', 15), 'request_cap', 1, 30)
+        # Per-counter ceiling cannot exceed the overall request ceiling.
+        counter_cap = integer(params.get('counter_cap', request_cap), 'counter_cap', 1, request_cap)
         return cls(number(params.get('floor', .08), 'score floor', 0, 20),
-                   integer(params.get('request_cap', 15), 'request_cap', 1, 30), params)
+                   request_cap, counter_cap, params)
 
 
 def render(candidate):

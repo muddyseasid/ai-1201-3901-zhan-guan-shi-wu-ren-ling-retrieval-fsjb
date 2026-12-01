@@ -1,6 +1,5 @@
 from collections import defaultdict
 from dataclasses import dataclass
-from math import fsum
 
 from ..model import number, integer
 from .contracts import canonical_order, render
@@ -14,6 +13,7 @@ class Acceptance:
     pool_cap: int
     score_tolerance: float
     confirmations: int
+    counter_cap: int
 
 
 def configure(rule):
@@ -25,22 +25,30 @@ def configure(rule):
                       number(source.get('gap', .04), 'acceptance gap', 0, 20), field,
                       integer(source.get('pool_cap', 20), 'confidence pool', 2, 100),
                       number(source.get('secondary_tolerance', .12), 'secondary gap', 0, 5),
-                      integer(source.get('manual_confirmation', 0), 'manual confirmation', 0, 6))
+                      integer(source.get('manual_confirmation', 0), 'manual confirmation', 0, 6),
+                      integer(getattr(rule, 'counter_cap', 20), 'counter cap', 1, 100))
 
 
-def distinct(pool, field, maximum):
+def distinct(pool, field, maximum, counter_cap=None):
+    """Group into counters and rank counters by their anchor leader's own score.
+
+    Copies only count as supporting entries; they never add score, so a counter
+    holding many copies cannot overtake a stronger counter. Each counter is
+    truncated at ``counter_cap`` regardless of how many copies it holds.
+    """
+    cap = counter_cap if counter_cap is not None else maximum
     grouped = defaultdict(list)
     for hit in canonical_order(pool)[:maximum]:
         identity = hit.row['attributes'].get(field)
-        identity = identity if isinstance(identity, str) and identity else hit.key
+        identity = identity if isinstance(identity, str) and identity else hit.counter
         grouped[identity].append(hit)
     leaders = []
     for members in grouped.values():
+        # The card keeps the anchor's own score; copies are reported, never added.
         prime = members[0]
-        agreement = fsum(hit.score for hit in members[1:3])
-        # Multiple copies can raise support slightly without letting duplicates dominate.
-        score = prime.score + min(.05*prime.score, .025*agreement)
-        leaders.append((score, prime, len(members)))
+        shown = members[:cap]
+        leaders.append((prime.score, prime, len(members), len(shown), shown))
+    # Counter ordering is decided solely by the anchor leader's own score.
     return sorted(leaders, key=lambda item: (-item[0], item[1].key))
 
 
@@ -59,45 +67,62 @@ def confidence_review(leaders, margin, rule):
     return {
         'tested_entities': len(leaders),
         'gap_spread': round(margin,7) if margin is not None else None,
-        'nearby_matches': sum(leaders[0][0]-score <= rule.score_tolerance for score,_,_ in leaders[1:]),
+        'nearby_matches': sum(leaders[0][0]-score <= rule.score_tolerance for score, *_ in leaders[1:]),
         'required_confirmations': rule.confirmations,
         'observed_confirmations': confirmations(leaders[0][1]),
     }
 
 
-def operator_decisions(rows, policy):
+def render_cards(capped, bounded, rule):
+    """Render the bounded cards, keeping each counter's leader metadata."""
+    leader_by_counter = {leader[1].counter: leader for leader in capped}
     display = []
-    for score, candidate, copies in rows:
-        result = render(candidate)
-        checks = confirmations(candidate)
-        if score < policy.minimum:
-            decision = 'LOW_CONFIDENCE'
-        elif checks < policy.confirmations:
-            decision = 'MANUAL_VERIFICATION'
-        elif copies>1:
-            decision = 'MULTIPLE_REPORTS'
+    for position, card in enumerate(bounded, start=1):
+        score, _, copies, shown_count, _ = leader_by_counter[card.counter]
+        result = render(card)
+        checks = confirmations(card)
+        if score < rule.minimum:
+            verdict = 'LOW_CONFIDENCE'
+        elif checks < rule.confirmations:
+            verdict = 'MANUAL_VERIFICATION'
+        elif copies > 1:
+            verdict = 'MULTIPLE_REPORTS'
         else:
-            decision = 'READY_FOR_REVIEW'
-        result['acceptance_strength'] = round(score,7)
+            verdict = 'READY_FOR_REVIEW'
+        result['acceptance_strength'] = round(score, 7)
         result['supporting_entries'] = copies
-        result['position'] = len(display)+1
-        result['verification_code'] = decision
+        result['counter_cards'] = shown_count
+        result['position'] = position
+        result['verification_code'] = verdict
         display.append(result)
     return display
 
 
 def decide(snapshot, request, cohort, entries, limit, rule):
-    leaders = distinct(entries, rule.identity_field, rule.pool_cap)
+    leaders = distinct(entries, rule.identity_field, rule.pool_cap, rule.counter_cap)
     if not leaders:
         return {'items': [], 'decision': 'EMPTY_CANDIDATES'}
     if leaders[0][0] < rule.minimum:
         return {'items': [], 'decision': 'INSUFFICIENT_CONFIDENCE', 'observed': round(leaders[0][0], 7)}
     gap = leaders[0][0] - leaders[1][0] if len(leaders) > 1 else None
-    review = confidence_review(leaders,gap,rule)
-    manual = gap is not None and gap < rule.gap or review['observed_confirmations'] < rule.confirmations
+    review = confidence_review(leaders, gap, rule)
+    manual = (gap is not None and gap < rule.gap) or review['observed_confirmations'] < rule.confirmations
     decision = 'NEEDS_REVIEW' if manual else 'SUGGESTED'
-    items = operator_decisions(leaders[:limit],rule)
-    groups = sorted({entry['group'] for entry in items})
-    review['available_groups'] = groups
-    review['sample_size'] = sum(leaders[i][2] for i in range(min(limit,len(leaders))))
-    return {'items':items,'decision':decision,'margin':review['gap_spread'],'verification':review}
+    # Apply the per-counter ceiling first, then the overall request limit.
+    # Counter ordering was fixed solely by the anchor leaders' own scores and is
+    # preserved here, regardless of how many copies each counter holds.
+    bounded, counters_shown = [], set()
+    for score, prime, copies, shown_count, shown in leaders:
+        cards = shown[:rule.counter_cap]
+        for card in cards:
+            if len(bounded) >= limit:
+                break
+            bounded.append(card)
+            counters_shown.add(prime.counter)
+        if len(bounded) >= limit:
+            break
+    items = render_cards(leaders, bounded, rule)
+    review['available_groups'] = sorted({entry['group'] for entry in items})
+    review['sample_size'] = sum(leader[2] for leader in leaders)
+    review['counters_shown'] = len(counters_shown)
+    return {'items': items, 'decision': decision, 'margin': review['gap_spread'], 'verification': review}

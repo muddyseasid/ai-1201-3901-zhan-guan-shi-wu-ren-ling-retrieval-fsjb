@@ -9,6 +9,7 @@ class SearchPolicy:
     aliases: dict
     alias_weights: dict
     term_cap: int
+    counter_cap: int
 
     @classmethod
     def load(cls, policy):
@@ -35,7 +36,11 @@ class SearchPolicy:
                 target = clean[target]
             terminal[source] = target
         counts = {key: len(value) for key, value in terminal.items()}
-        return cls(terminal, counts, integer(policy.get('term_cap', 24), 'term_cap', 3, 80))
+        term_cap = integer(policy.get('term_cap', 24), 'term_cap', 3, 80)
+        # Per-counter card ceiling: however many copies a counter holds, it can
+        # never push past this many cards nor change counter ordering.
+        counter_cap = integer(policy.get('counter_cap', term_cap), 'counter_cap', 1, term_cap)
+        return cls(terminal, counts, term_cap, counter_cap)
 
 
 def normalized(value):

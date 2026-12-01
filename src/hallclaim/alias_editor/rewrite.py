@@ -60,7 +60,8 @@ def build(rows, policy, previous, changed):
         terms = [normalized(row['title']), *(normalized(tag) for tag in row['tags'])]
         signatures = set().union(*(shingles(term) for term in terms))
         table[key] = {'terms': terms, 'shingles': sorted(signatures)}
-    return {'table': table, 'aliases': policy.aliases, 'cap': policy.term_cap}
+    return {'table': table, 'aliases': policy.aliases, 'cap': policy.term_cap,
+            'counter_cap': policy.counter_cap}
 
 
 def contextual_overlap(phrase, prior, limit):
@@ -81,12 +82,22 @@ def lexical_proof(raw, folded, entry):
             'whole_phrase': containing is not None, 'shortest_label':containing, 'characters':len(raw)}
 
 
+def rewrite_evidence(marks, raw_query):
+    # Every span is sliced straight from the original (possibly full-width / emoji
+    # / symbol-bearing) query, so the proof always lands on real source characters.
+    return tuple({'type': 'rewrite', 'start': span.start, 'end': span.end,
+                  'source': raw_query[span.start:span.end], 'canonical': span.canon}
+                 for span in marks)
+
+
 def query(index, rows, request):
     lookup, marks = rewrite(request.query, index['aliases'])
     grams = shingles(lookup)
     effective = index['cap']
     if not grams:
         return []
+    anchor_terms = frozenset(mark.canon for mark in marks)
+    evidence = rewrite_evidence(marks, request.query)
     output = []
     for key, entry in index['table'].items():
         if key not in rows:
@@ -96,14 +107,23 @@ def query(index, rows, request):
             continue
         explanation = lexical_proof(request.query, lookup, entry)
         exact = explanation['whole_phrase']
-        if exact:
-            confidence, method = 1.0, 'phrase'
+        # An anchor is either a literal whole-phrase hit, or a colloquial-name
+        # rewrite whose canonical term actually appears in this entry's labels.
+        # A loose bigram neighbour without that backing is a variant and may never
+        # open its own claim card -- it can only corroborate a same-counter anchor.
+        if not marks:
+            anchored = exact
+        else:
+            anchored = exact and any(any(anchor in term for term in entry['terms'])
+                                     for anchor in anchor_terms)
+        if anchored:
+            confidence, method, tier, anchor = 1.0, 'phrase', 'anchor', next(iter(anchor_terms), '')
         else:
             closeness = max(SequenceMatcher(None, lookup, term, autojunk=False).ratio() for term in entry['terms'])
             confirmation = contextual_overlap(request.follow_up, entry['shingles'], effective)
-            confidence, method = min(.98, .61 * overlap + .35 * closeness + .04*confirmation), 'near_phrase'
-        evidence = tuple({'type': 'rewrite', 'start': span.start, 'end': span.end,
-                          'source': request.query[span.start:span.end], 'canonical': span.canon} for span in marks)
-        result = Candidate(key, rows[key], confidence, (*evidence, explanation), source=method)
+            confidence = min(.98, .61 * overlap + .35 * closeness + .04*confirmation)
+            method, tier, anchor = 'near_phrase', 'variant', next(iter(anchor_terms), '')
+        result = Candidate(key, rows[key], confidence, (*evidence, explanation),
+                           source=method, tier=tier, anchor=anchor)
         output.append(result)
     return output

@@ -131,10 +131,21 @@ class Candidate:
     evidence: tuple = ()
     signal: float = 1.0
     source: str = 'catalog'
+    # ``tier`` distinguishes a colloquial-name anchor (it carries an alias rewrite
+    # whose offsets point back at the raw query characters) from a loose variant.
+    # Variants may only corroborate an anchor of the same counter; they never get
+    # their own claim card.
+    tier: str = 'anchor'
+    anchor: str = ''
 
     @property
     def score(self):
         return self.relevance*self.signal
+
+    @property
+    def counter(self):
+        owner = self.row.get('attributes', {}).get('entity')
+        return owner if isinstance(owner, str) and owner else self.key
 
 
 def record(raw):

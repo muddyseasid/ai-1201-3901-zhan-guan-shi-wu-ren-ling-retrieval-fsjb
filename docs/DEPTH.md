@@ -8,10 +8,10 @@
 | 模块 | 操作 | 入口 | 核心文件 | 测试 |
 | --- | --- | --- | --- | --- |
 | M1 handover_book | 增量登记、发布、回滚并记录当前激活代际 | `POST /releases` | `src/hallclaim/handover_book/contracts.py`  `src/hallclaim/handover_book/service.py` | `tests/test_handover_book.py` |
-| M2 alias_editor | 最长词典匹配保留字符跨度，候选按二元片段覆盖和近似短语排序 | `POST /find-claim` | `src/hallclaim/alias_editor/contracts.py` `src/hallclaim/alias_editor/rewrite.py` `src/hallclaim/alias_editor/service.py` | `tests/test_alias_editor.py` |
+| M2 alias_editor | 最长词典匹配保留字符跨度，俗称锚点成卡、近似变体仅作同柜佐证 | `POST /find-claim` | `src/hallclaim/alias_editor/contracts.py` `src/hallclaim/alias_editor/rewrite.py` `src/hallclaim/alias_editor/service.py` | `tests/test_alias_editor.py` |
 | M3 proof_strength | 按单调折线校准证明强度，将低样本量信号回缩至基准 | `POST /find-claim` | `src/hallclaim/proof_strength/contracts.py` `src/hallclaim/proof_strength/calibration.py` `src/hallclaim/proof_strength/service.py` | `tests/test_proof_strength.py` |
 | M4 counter_visibility | 先验证区域、角色和所有者，再执行规则窗口内拒绝优先的裁决 | `POST /find-claim` | `src/hallclaim/counter_visibility/contracts.py` `src/hallclaim/counter_visibility/audience.py` `src/hallclaim/counter_visibility/service.py` | `tests/test_counter_visibility.py` |
-| M5 claim_choices | 对候选实体去重并保留弱支持，低置信拒答、低分差转人工 | `POST /find-claim` | `src/hallclaim/claim_choices/contracts.py` `src/hallclaim/claim_choices/confidence_band.py` `src/hallclaim/claim_choices/service.py` | `tests/test_claim_choices.py` |
+| M5 claim_choices | 按柜归并去重，副本只计数不加分，每柜 `counter_cap` 截断，低置信拒答、低分差转人工 | `POST /find-claim` | `src/hallclaim/claim_choices/contracts.py` `src/hallclaim/claim_choices/confidence_band.py` `src/hallclaim/claim_choices/service.py` | `tests/test_claim_choices.py` |
 | M6 pickup_receipts | 记录决定与后续结果，按窗口查阅去重后的观测 | `GET /activity` | `src/hallclaim/pickup_receipts/contracts.py`  `src/hallclaim/pickup_receipts/service.py` | `tests/test_pickup_receipts.py` |
 | M7 claim_protocol | 比较登记特征与失主提供的核验标记，并复核交接时限 | `POST /find-claim` | `src/hallclaim/claim_protocol/contracts.py` `src/hallclaim/claim_protocol/claim_protocol_rules.py` | `tests/test_claim_protocol.py` |
 
@@ -27,5 +27,9 @@
 | TRAP-45 | 混合全角与表情的别名仍能回切原文 | `src/hallclaim/alias_editor/service.py` | `tests/test_alias_editor.py::TestRetrieval::test_rewrite_offsets` |
 | TRAP-53 | 加入其他候选不改变已存在候选的信号 | `src/hallclaim/proof_strength/service.py` | `tests/test_proof_strength.py::TestSignal::test_candidate_invariance_in_mixed_batch` |
 | TRAP-54 | 修改字典后下游不复用上一份索引 | `src/hallclaim/alias_editor/service.py` | `tests/test_alias_editor.py::TestRetrieval::test_upstream_dictionary_replacement` |
+| TRAP-55 | 近似变体无同柜锚点时不得自成候选卡 | `src/hallclaim/alias_editor/service.py` | `tests/test_alias_editor.py::TestAnchorVariantTiers::test_variant_without_same_counter_anchor_never_becomes_card` |
+| TRAP-56 | 同柜副本再多也不越过每柜上限、不改柜位先后 | `src/hallclaim/claim_choices/confidence_band.py` | `tests/test_claim_choices.py::TestSelection::test_copies_never_change_counter_ordering` |
+| TRAP-57 | 含全角与表情的改写证据必须落在原句字符上 | `src/hallclaim/alias_editor/rewrite.py` | `tests/test_alias_editor.py::TestAnchorVariantTiers::test_rewrite_evidence_lands_on_raw_symbol_characters` |
+| TRAP-58 | 新增同俗称登记后旧结论按新代次重判 | `src/hallclaim/flow.py` | `tests/test_integration.py::TestGenerationInvalidation::test_same_alias_registration_forces_redecision_under_new_epoch` |
 
 发布安装同一个版本的索引、信号、限制与排序策略。服务以一次读取获得内容和实时限制，每张回执记录使用的版本与激活代际。

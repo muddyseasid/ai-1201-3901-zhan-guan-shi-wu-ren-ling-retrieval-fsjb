@@ -50,3 +50,50 @@ class TestEntryPoint(Base):
                 server.shutdown()
                 runner.join(timeout=3)
         self.assertEqual(self.restart().status()['version'], 2)
+
+
+class TestGenerationInvalidation(Base):
+    def _row(self, key, entity):
+        return {
+            'key': key, 'revision': 1, 'title': '梅厅雨伞失物登记', 'body': '梅厅雨伞',
+            'region': 'central', 'group': 'umbrella', 'roles': [], 'tags': ['梅厅雨伞'],
+            'facets': {'class': '雨具'}, 'starts': 0, 'ends': 10**9,
+            'attributes': {'entity': entity},
+        }
+
+    def test_same_alias_registration_forces_redecision_under_new_epoch(self):
+        policy = {'aliases': {'展厅小梅门伞': '梅厅雨伞'}, 'selection': {},
+                  'guard': {}, 'signal': {}, 'operation': {}}
+        self.desk.catalog.promote({'expected_epoch': 0,
+                                   'records': [self._row('first', 'counter-1')], 'policy': policy})
+        request = {'query': '展厅小梅门伞', 'actor': 'desk', 'at': 12000,
+                   'limit': 10, 'request_id': 'shift-1'}
+        before = self.desk.find(request)
+        self.assertEqual(before['epoch'], 1)
+        self.assertEqual([item['key'] for item in before['items']], ['first'])
+
+        # A new registration carrying the same colloquial name opens a new epoch.
+        self.desk.catalog.promote({'expected_epoch': 1,
+                                   'records': [self._row('second', 'counter-2')]})
+        after = self.desk.find(request)
+        self.assertEqual(after['epoch'], 2)
+        self.assertEqual({item['key'] for item in after['items']}, {'first', 'second'})
+        self.assertNotEqual(after, before)
+
+        # Within the same epoch the identical request still replays idempotently.
+        self.assertEqual(self.desk.find(request), after)
+
+    def test_only_claim_cards_are_delivered(self):
+        policy = {'aliases': {'展厅小梅门伞': '梅厅雨伞'}, 'selection': {},
+                  'guard': {}, 'signal': {}, 'operation': {}}
+        # A loose variant with no anchor on its counter must never surface as a card.
+        variant = self._row('lone', 'counter-9')
+        variant['title'] = '梅厅雨棚登记'
+        variant['tags'] = ['梅厅雨棚']
+        self.desk.catalog.promote({'expected_epoch': 0,
+                                   'records': [self._row('first', 'counter-1'), variant],
+                                   'policy': policy})
+        result = self.desk.find({'query': '展厅小梅门伞', 'actor': 'desk', 'at': 12000,
+                                 'limit': 10, 'request_id': 'cards-only'})
+        self.assertEqual([item['key'] for item in result['items']], ['first'])
+        self.assertTrue(all('attributes' not in item for item in result['items']))

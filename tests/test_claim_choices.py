@@ -53,3 +53,21 @@ class TestSelection(Base):
         result = self.select([replace(self.hit,relevance=.09)])
         self.assertEqual(result['decision'],'INSUFFICIENT_CONFIDENCE')
         self.assertFalse(result['items'])
+
+    def test_counter_cap_holds_no_matter_how_many_copies(self):
+        policy = self.snapshot.policy | {'selection': {'counter_cap': 1, 'request_cap': 10}}
+        state = replace(self.snapshot, policy=policy)
+        row = self.hit.row | {'attributes': {'entity': 'counter-x'}}
+        copies = [replace(self.hit, key=f'copy-{i}', row=row, relevance=.6) for i in range(4)]
+        result = self.select(copies, state=state)
+        self.assertEqual(len(result['items']), 1)
+        self.assertEqual(result['items'][0]['supporting_entries'], 4)
+        self.assertEqual(result['items'][0]['counter_cards'], 1)
+
+    def test_copies_never_change_counter_ordering(self):
+        weak_row = record(SAMPLE | {'key': 'weak', 'attributes': {'entity': 'counter-x'}})
+        strong_row = record(SAMPLE | {'key': 'strong', 'attributes': {'entity': 'counter-y'}})
+        weak = [Candidate(f'weak-{i}', weak_row, .5) for i in range(5)]
+        strong = [Candidate('strong-one', strong_row, .9)]
+        result = self.select([*weak, *strong])
+        self.assertEqual(result['items'][0]['key'], 'strong-one')
